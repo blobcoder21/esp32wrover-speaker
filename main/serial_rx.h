@@ -10,10 +10,11 @@
  * into PSRAM, then play it back.
  *
  * Wire your CH340G: TX -> GPIO 3, RX -> GPIO 1, GND -> GND.
- * No defines to change.
+ * UART baud = CONFIG_ESP_CONSOLE_UART_BAUDRATE (sender and monitor must use it too).
  */
 
-#define SERIAL_RX_MAX_SIZE   (3840 * 1024)  /* 3840 KiB max WAV file */
+#define SERIAL_RX_MAX_SIZE   (8 * 1024 * 1024) /* upper bound; real cap = largest free PSRAM block - 64 KiB */
+#define SERIAL_RX_UART_BUF   (16 * 1024)       /* HW FIFO is 128 B; 1 KiB overran during PSRAM writes */
 #define SERIAL_STOP_MARKER   "STOP\n"
 #define SERIAL_STOP_LEN      5
 

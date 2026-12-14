@@ -3,6 +3,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "buzzer.h"
 #include "wav.h"
 #include "pitch.h"
@@ -10,43 +11,47 @@
 
 static const char *TAG = "main";
 
+#if CONFIG_FREERTOS_HZ < 1000
+#error "Set CONFIG_FREERTOS_HZ=1000: playback hops are ~10 ms and vTaskDelay(1) must be 1 ms"
+#endif
+
+/* Sleep until esp_timer reaches t_us; spin for the last ~2 ms for accuracy. */
+static void wait_until(int64_t t_us)
+{
+    for (;;) {
+        int64_t d = t_us - esp_timer_get_time();
+        if (d <= 0) return;
+        if (d > 2000) vTaskDelay(1);   /* yield so the idle task feeds the WDT */
+    }
+}
+
 /*
- * Walk the WAV data in windows, extract the dominant frequency from each
- * window, and queue it as a buzzer note. Alternates between buzzer 1 and 2.
+ * Real-time playback: every hop, find the dominant pitch of the next window
+ * and set both buzzers to it, then wait for the hop deadline. No queue, so
+ * timing can't run ahead of or behind the audio.
  */
 static void play_wav_through_buzzers(const wav_info_t *wav)
 {
-    const uint8_t *pcm = wav->data_ptr;
-    uint32_t data_size = wav->data_size;
-    uint32_t sample_rate = wav->sample_rate;
+    const uint8_t *pcm  = wav->data_ptr;
+    const size_t   n    = wav->data_size;
+    const uint32_t rate = wav->sample_rate;
 
-    /* Window = 64 samples (8 ms at 8 kHz), hop = 32 samples (4 ms) */
-    const size_t window = 64;
-    const size_t hop = 32;
-    uint32_t t_ms = 0;
-    uint8_t channel = BUZZER_CHANNEL_1;
+    size_t window = rate / 50;                 /* 20 ms */
+    if (window > PITCH_MAX_WINDOW) window = PITCH_MAX_WINDOW;
+    const size_t  hop    = window / 2;         /* 10 ms */
+    const int64_t hop_us = (int64_t)hop * 1000000 / rate;
 
-    for (size_t off = 0; off + window <= data_size; off += hop) {
-        uint32_t freq = pitch_detect(pcm + off, window, sample_rate,
-                                     200, 4000); /* 200 Hz – 4 kHz */
-
-        if (freq > 0) {
-            /* Each note lasts one hop period (4 ms) — the playback task
-             * will silence the channel after duration_ms. */
-            BaseType_t ok = buzzer_play(channel, freq, 8); /* 8 ms with overlap */
-            if (ok != pdTRUE) {
-                ESP_LOGW(TAG, "ring buffer full, dropping frame at %lu ms", t_ms);
-                break;
-            }
-            ESP_LOGD(TAG, "frame %lu ms: freq=%u Hz → ch=%u", t_ms, freq, channel);
-        }
-
-        /* Alternate buzzers each frame so both get activity */
-        channel = (channel == BUZZER_CHANNEL_1) ? BUZZER_CHANNEL_2 : BUZZER_CHANNEL_1;
-        t_ms += (uint32_t)((uint64_t)hop * 1000 / sample_rate);
+    int64_t deadline = esp_timer_get_time();
+    for (size_t off = 0; off + window <= n; off += hop) {
+        uint32_t f = pitch_detect(pcm + off, window, rate, 250, 3500);
+        buzzer_set_freq(BUZZER_CHANNEL_1, f);
+        buzzer_set_freq(BUZZER_CHANNEL_2, f);
+        deadline += hop_us;
+        wait_until(deadline);
     }
-
-    ESP_LOGI(TAG, "finished streaming %lu ms of audio to buzzers", t_ms);
+    buzzer_stop_all();
+    ESP_LOGI(TAG, "finished playback (%u ms)",
+             (unsigned)((uint64_t)n * 1000 / rate));
 }
 
 void app_main(void)
@@ -77,7 +82,7 @@ void app_main(void)
         serial_rx_free(wav_buf);
         return;
     }
-    ESP_LOGI(TAG, "received %d bytes over serial", wav_len);
+    ESP_LOGI(TAG, "received %u bytes over serial", (unsigned)wav_len);
 
     /* 3. Parse RIFF/WAVE (safe chunk iteration, no fixed-header assumption) */
     wav_info_t wav;
@@ -88,8 +93,15 @@ void app_main(void)
         return;
     }
     ESP_LOGI(TAG, "parsed WAV: rate=%u ch=%u bits=%u data=%u bytes @ offset %u",
-             wav.sample_rate, wav.channels, wav.bits_per_sample,
-             wav.data_size, wav.data_offset);
+             (unsigned)wav.sample_rate, wav.channels, wav.bits_per_sample,
+             (unsigned)wav.data_size, (unsigned)wav.data_offset);
+
+    /* pitch_detect() assumes unsigned 8-bit mono. */
+    if (wav.bits_per_sample != 8 || wav.channels != 1) {
+        ESP_LOGE(TAG, "need 8-bit mono WAV, e.g. ffmpeg -i in.mp3 -ac 1 -ar 8000 -c:a pcm_u8 out.wav");
+        serial_rx_free(wav_buf);
+        return;
+    }
 
     /* 4. Initialise buzzer subsystem (LEDC + ring buffer + playback task) */
     buzzer_init();
@@ -100,7 +112,7 @@ void app_main(void)
     /* 6. Free the PSRAM buffer */
     serial_rx_free(wav_buf);
 
-    ESP_LOGI(TAG, "playback queued; playback task running autonomously");
+    ESP_LOGI(TAG, "done");
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));

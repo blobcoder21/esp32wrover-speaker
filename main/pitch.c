@@ -1,83 +1,65 @@
 #include "pitch.h"
 
-#include <string.h>
-#include <esp_log.h>
+#include <math.h>
 
-static const char *TAG = "pitch";
-
-/*
- * Autocorrelation-based pitch detector.
- *
- * For each candidate lag (sample_rate/max_freq .. sample_rate/min_freq),
- * compute the normalised autocorrelation:
- *     r(lag) = sum(x[i] * x[i+lag]) / sqrt(sum(x[i]^2) * sum(x[i+lag]^2))
- * The lag with the highest correlation above a threshold gives the
- * fundamental period; frequency = sample_rate / lag.
- *
- * Complexity: O(count * lag_range). For an 8 kHz block of ~100 samples
- * and a lag range of ~100, this is ~10k multiply-adds — trivial for
- * the ESP32 at 240 MHz.
- */
+static int16_t s_x[PITCH_MAX_WINDOW];
+static float   s_r[PITCH_MAX_WINDOW / 2 + 2];
 
 uint32_t pitch_detect(const uint8_t *samples, size_t count,
                       uint32_t sample_rate,
                       uint32_t min_freq, uint32_t max_freq)
 {
-    if (samples == NULL || count < 8 || sample_rate == 0 || min_freq == 0) {
+    if (samples == NULL || count < 8 || count > PITCH_MAX_WINDOW ||
+        sample_rate == 0 || min_freq == 0 || max_freq <= min_freq) {
         return 0;
     }
 
-    /* Centre the unsigned 8-bit samples (subtract 128 bias) into int8_t. */
-    static int8_t x[256]; /* fixed stack buffer; count must fit */
-    if (count > sizeof(x)) {
-        count = sizeof(x);
-    }
-    for (size_t i = 0; i < count; i++) {
-        x[i] = (int8_t)samples[i] - 128;
-    }
+    /* Remove DC (window mean) */
+    int32_t sum = 0;
+    for (size_t i = 0; i < count; i++) sum += samples[i];
+    int32_t mean = sum / (int32_t)count;
 
-    /* Compute total energy for normalisation. */
     int32_t energy = 0;
     for (size_t i = 0; i < count; i++) {
-        energy += x[i] * x[i];
+        s_x[i] = (int16_t)((int32_t)samples[i] - mean);
+        energy += (int32_t)s_x[i] * s_x[i];
     }
-    if (energy == 0) {
-        return 0; /* silence */
-    }
-
-    /* Lag range from frequency bounds. */
-    int32_t min_lag = (int32_t)((int64_t)sample_rate * 1000 / max_freq);
-    int32_t max_lag = (int32_t)((int64_t)sample_rate * 1000 / min_freq);
-    if (min_lag < 1) min_lag = 1;
-    if (max_lag > (int32_t)count - 1) max_lag = (int32_t)count - 1;
-    if (min_lag > max_lag) {
+    if (energy < (int32_t)count * 16) {      /* RMS < 4/128: silence */
         return 0;
     }
 
-    int32_t best_lag = 0;
-    int32_t best_corr = 0;
-    /* Threshold: correlation must be at least 30% of energy to count as a pitch. */
-    int32_t corr_threshold = energy * 30 / 100;
+    /* Lag range. Need >= half the window overlapping at the longest lag. */
+    int32_t min_lag = (int32_t)(sample_rate / max_freq);
+    int32_t max_lag = (int32_t)(sample_rate / min_freq);
+    if (min_lag < 2) min_lag = 2;
+    if (max_lag > (int32_t)count / 2 - 1) max_lag = (int32_t)count / 2 - 1;
+    if (min_lag >= max_lag) return 0;
 
+    /* r[lag] for lag in [min_lag-1, max_lag+1] (neighbours for interpolation) */
+    int32_t lo = min_lag - 1, hi = max_lag + 1;
+    float best = 0.0f;
+    for (int32_t lag = lo; lag <= hi; lag++) {
+        float ab = 0, aa = 0, bb = 0;
+        for (int32_t i = 0; i < (int32_t)count - lag; i++) {
+            float a = s_x[i], b = s_x[i + lag];
+            ab += a * b; aa += a * a; bb += b * b;
+        }
+        float r = (aa > 0 && bb > 0) ? ab / sqrtf(aa * bb) : 0.0f;
+        s_r[lag] = r;
+        if (lag >= min_lag && lag <= max_lag && r > best) best = r;
+    }
+    if (best < 0.5f) return 0;               /* noise / unvoiced */
+
+    /* First local maximum within 10% of the best: shortest period wins. */
     for (int32_t lag = min_lag; lag <= max_lag; lag++) {
-        int32_t sum = 0;
-        int usable = count - lag;
-        for (int i = 0; i < usable; i++) {
-            sum += x[i] * x[i + lag];
-        }
-        if (sum > best_corr) {
-            best_corr = sum;
-            best_lag = lag;
+        if (s_r[lag] >= 0.9f * best &&
+            s_r[lag] >= s_r[lag - 1] && s_r[lag] >= s_r[lag + 1]) {
+            float a = s_r[lag - 1], b = s_r[lag], c = s_r[lag + 1];
+            float den = a - 2.0f * b + c;
+            float delta = (den < -1e-6f) ? 0.5f * (a - c) / den : 0.0f;
+            float period = (float)lag + delta;
+            return (uint32_t)((float)sample_rate / period + 0.5f);
         }
     }
-
-    if (best_lag == 0 || best_corr < corr_threshold) {
-        return 0; /* no clear pitch */
-    }
-
-    /* Frequency = sample_rate / lag. Use fixed-point to avoid float. */
-    uint32_t freq = (uint32_t)((int64_t)sample_rate * 1000 / best_lag);
-    ESP_LOGD(TAG, "pitch: lag=%d freq=%u Hz corr=%d energy=%d",
-             best_lag, freq, best_corr, energy);
-    return freq;
+    return 0;
 }

@@ -3,14 +3,11 @@
 
 #include <stdint.h>
 #include "driver/ledc.h"
-#include "soc/gpio_num.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/ringbuf.h"
 
 /*
- * Two passive piezo buzzers on GPIO 27 and GPIO 26, each driven by an
- * independent LEDC channel/timer. A ring buffer queues note events so the
- * playback task can run at real-time priority without dropping events.
+ * Two passive piezo buzzers on GPIO 27 and GPIO 26, one LEDC timer/channel
+ * each. 10-bit duty resolution on the 80 MHz APB clock gives ~76 Hz .. 78 kHz
+ * (8-bit can't go below ~305 Hz, and ledc_set_freq() fails there).
  */
 
 #define BUZZER_GPIO_1     27
@@ -24,26 +21,15 @@
 
 #define BUZZER_SPEED_MODE LEDC_HIGH_SPEED_MODE
 
-#define BUZZER_DUTY_RES   LEDC_TIMER_8_BIT      /* 0–255, 50 % = 128 */
-#define BUZZER_DUTY_50PCT 128
+#define BUZZER_DUTY_RES   LEDC_TIMER_10_BIT     /* 0-1023 */
+#define BUZZER_DUTY_50PCT 512
 #define BUZZER_DUTY_OFF   0
 
-#define BUZZER_RINGBUF_SIZE 64   /* max queued note events */
-
-typedef struct {
-    uint8_t  channel;   /* BUZZER_CHANNEL_1 or BUZZER_CHANNEL_2 */
-    uint32_t freq_hz;   /* 0 = silence / stop */
-    uint32_t duration_ms;
-} buzzer_note_t;
-
-/* Initialise LEDC timers/channels, create ring buffer, start playback task.
- * All outputs initialised to OFF. */
 void buzzer_init(void);
 
-/* Queue a note event. Returns pdTRUE if accepted, pdFALSE if ring buffer full. */
-BaseType_t buzzer_play(uint8_t channel, uint32_t freq_hz, uint32_t duration_ms);
+/* Set a channel's tone immediately. 0 Hz = silence. Non-blocking. */
+void buzzer_set_freq(uint8_t channel, uint32_t freq_hz);
 
-/* Stop all buzzers immediately (duty = 0). */
 void buzzer_stop_all(void);
 
 #endif /* BUZZER_H */
