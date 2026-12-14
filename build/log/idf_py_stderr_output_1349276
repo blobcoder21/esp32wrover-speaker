@@ -1,0 +1,27 @@
+Command: cmake -G Ninja -B /home/superuser/projects_archive/esp32/esp32wrover-speaker/build -DPYTHON_DEPS_CHECKED=1 -DPYTHON=/home/superuser/.espressif/python_env/idf6.3_py3.14_env/bin/python -DESP_PLATFORM=1 -DCCACHE_ENABLE=False -DCONFIGDEP_ENABLE=True /home/superuser/projects_archive/esp32/esp32wrover-speaker
+NOTE: /home/superuser/esp-idf/components/bt/host/bluedroid/Kconfig.in:68: Choice symbol BT_ENC_KEY_SIZE_CTRL_STD (member of BT_ENC_KEY_SIZE_CTRL_ENABLED choice) is defined with a warning, which has no effect for choice symbols.
+NOTE: /home/superuser/esp-idf/components/bt/host/bluedroid/Kconfig.in:74: Choice symbol BT_ENC_KEY_SIZE_CTRL_VSC (member of BT_ENC_KEY_SIZE_CTRL_ENABLED choice) is defined with a warning, which has no effect for choice symbols.
+NOTE: /home/superuser/esp-idf/components/bt/host/bluedroid/Kconfig.in:81: Choice symbol BT_ENC_KEY_SIZE_CTRL_NONE (member of BT_ENC_KEY_SIZE_CTRL_ENABLED choice) is defined with a warning, which has no effect for choice symbols.
+NOTE: Kconfig parser version: 1
+NOTE: Kconfig defaults policy: use sdkconfig
+NOTE: Status: Finished successfully
+CMake Warning (author) at /usr/share/cmake/Modules/ExternalProject.cmake:2688 (message):
+  Policy CMP0225 is not set: ExternalProject sets CMAKE_INSTALL_PREFIX to
+  <INSTALL_DIR> in the default configure command.  Run "cmake --help-policy
+  CMP0225" for policy details.  Use the cmake_policy command to set the
+  policy and suppress this warning.
+
+  ExternalProject_Add(bootloader) uses the default configure command without
+  a CMAKE_INSTALL_PREFIX.  The OLD behavior leaves the external project's
+  install prefix at the CMake default; the NEW behavior sets it to
+  <INSTALL_DIR>.
+Call Stack (most recent call first):
+  /usr/share/cmake/Modules/ExternalProject.cmake:2833 (_ep_extract_configure_command)
+  /usr/share/cmake/Modules/ExternalProject.cmake:3316 (_ep_add_configure_command)
+  /home/superuser/esp-idf/components/bootloader/project_include.cmake:159 (externalproject_add)
+  /home/superuser/esp-idf/tools/cmake/build.cmake:480 (include)
+  /home/superuser/esp-idf/tools/cmake/build.cmake:788 (__build_process_project_includes)
+  /home/superuser/esp-idf/tools/cmake/project.cmake:916 (idf_build_process)
+  CMakeLists.txt:4 (project)
+This warning is for project developers.  Use -Wno-author to suppress it.
+
