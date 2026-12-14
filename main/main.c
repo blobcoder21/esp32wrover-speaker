@@ -8,9 +8,14 @@
 #include "wav.h"
 #include "pitch.h"
 #include "serial_rx.h"
+#include "dac_out.h"
+
+/* 1 = play the real waveform through the DAC (GPIO26); 0 = old pitch->buzzer mode */
+#define USE_DAC 1
 
 static const char *TAG = "main";
 
+#if !USE_DAC
 #if CONFIG_FREERTOS_HZ < 1000
 #error "Set CONFIG_FREERTOS_HZ=1000: playback hops are ~10 ms and vTaskDelay(1) must be 1 ms"
 #endif
@@ -53,6 +58,7 @@ static void play_wav_through_buzzers(const wav_info_t *wav)
     ESP_LOGI(TAG, "finished playback (%u ms)",
              (unsigned)((uint64_t)n * 1000 / rate));
 }
+#endif /* !USE_DAC */
 
 void app_main(void)
 {
@@ -104,10 +110,15 @@ void app_main(void)
     }
 
     /* 4. Initialise buzzer subsystem (LEDC + ring buffer + playback task) */
+#if USE_DAC
+    err = dac_out_play(wav.data_ptr, wav.data_size, wav.sample_rate);
+    if (err != ESP_OK) ESP_LOGE(TAG, "dac playback failed: %s", esp_err_to_name(err));
+#else
     buzzer_init();
 
     /* 5. Stream WAV through pitch detector → buzzer notes */
     play_wav_through_buzzers(&wav);
+#endif
 
     /* 6. Free the PSRAM buffer */
     serial_rx_free(wav_buf);
